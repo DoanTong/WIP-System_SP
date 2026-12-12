@@ -1,11 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import sql from 'mssql'
 
-const [ordersSql, summarySql, yarnSql] = await Promise.all(
-  ['orders.sql', 'summary.sql', 'yarn.sql'].map(name =>
+const [ordersSql, yarnSql] = await Promise.all(
+  ['orders.sql', 'yarn.sql'].map(name =>
     readFile(new URL(`./sql/${name}`, import.meta.url), 'utf8')),
 )
-
 let pendingPool
 
 function getPool() {
@@ -73,25 +72,168 @@ export async function searchYarnCards(term) {
 
   return result.recordset.map(row => row.code.trim())
 }
+const yarnCardWeightsSql = `
+  ;WITH TargetCards AS (
+    SELECT CardNo
+    FROM dbo.MILL_KNCard
+    WHERE BigCardNo = @InputCardNo AND IsManual = 1
+
+    UNION
+
+    SELECT @InputCardNo
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM dbo.MILL_KNCard
+      WHERE BigCardNo = @InputCardNo AND IsManual = 1
+    )
+  ),
+  CardRates AS (
+    SELECT
+      target.CardNo,
+      CASE WHEN COUNT(DISTINCT t.Id) = 1
+              AND COUNT(DISTINCT b.RequireWeight) = 1
+              AND COUNT(b.RequireWeight) = COUNT(*)
+              AND COUNT(t.LossWeight) = COUNT(*)
+              AND MIN(b.RequireWeight) > 0
+              AND MIN(t.LossWeight) >= 0
+        THEN CAST(
+          ROUND(100.0 * MAX(t.LossWeight) / NULLIF(MAX(b.RequireWeight), 0), 2)
+          AS decimal(18, 2)
+        )
+      END AS LossPercent
+    FROM TargetCards AS target
+    LEFT JOIN dbo.MILL_KNCard AS c ON c.CardNo = target.CardNo
+    LEFT JOIN dbo.MILL_KNBigCard AS b
+      ON b.BigCardNo = COALESCE(NULLIF(c.BigCardNo, ''), c.CardNo)
+    LEFT JOIN dbo.MILL_ScheduleOrderProdTask AS t ON t.Id = c.ScheduleTaskId
+    GROUP BY target.CardNo
+  )
+  SELECT
+    r.CardNo AS cardNo,
+    receipts.FabricWeight AS fabricReceived,
+    CASE
+      WHEN receipts.FabricWeight = 0 THEN 0
+      ELSE receipts.FabricWeight * (1 + r.LossPercent / 100.0)
+    END AS yarnReceived,
+    issues.IssuedWeight AS issued
+  FROM CardRates AS r
+  OUTER APPLY (
+    SELECT SUM(f.NetWeight) AS FabricWeight
+    FROM dbo.MILL_KNFabricInfo AS f
+    WHERE f.CardNo = r.CardNo
+      AND EXISTS (
+        SELECT 1
+        FROM dbo.MILL_KNCutFabricHistory AS h
+        JOIN dbo.MILL_FabricOutNote AS n ON n.MIOutNoteNo = h.MIOutNoteNo
+        WHERE h.FabricNo = f.FabricNo AND n.Status = 10
+      )
+  ) AS receipts
+  OUTER APPLY (
+    SELECT SUM(-i.Qty) AS IssuedWeight
+    FROM dbo.v_tracProdOrderIssue_K AS i
+    WHERE i.CardNo = r.CardNo
+  ) AS issues;
+`
+
+function roundKg(weight) {
+  const cents = Math.round((Math.abs(weight) + Number.EPSILON) * 100)
+  return Math.sign(weight) * cents / 100
+}
+
+function getWipByYarnLine(rows, cardWeights) {
+  const weightsByCard = new Map(cardWeights.map(card => [card.cardNo.trim(), card]))
+  const linesByCard = new Map()
+  const wip = new Array(rows.length).fill(null)
+
+  for (const [index, row] of rows.entries()) {
+    const cardNo = row['大卡号']?.trim()
+    if (!linesByCard.has(cardNo)) linesByCard.set(cardNo, [])
+    linesByCard.get(cardNo).push({ index, row })
+  }
+
+  for (const [cardNo, lines] of linesByCard) {
+    const card = weightsByCard.get(cardNo)
+    if (!card || (card.fabricReceived != null && card.yarnReceived == null)) continue
+
+    const yarnCodes = lines.map(({ row }) => row['纱线编码']?.trim())
+    const ratios = lines.map(({ row }) => row['纱比'])
+
+    // A yarn split across several lots needs a lot-level allocation from the ERP.
+    if (yarnCodes.some(code => !code) || new Set(yarnCodes).size !== lines.length) continue
+    if (ratios.some(ratio => ratio == null || ratio < 0)) continue
+    if (Math.abs(ratios.reduce((total, ratio) => total + ratio, 0) - 100) > 0.02) continue
+
+    for (const { index, row } of lines) {
+      const oldWip = row['在制品纱数']
+      const oldFabricReceived = row['坯布入库重量']
+      if (oldWip == null || oldFabricReceived == null) continue
+
+      const adjustment = (oldFabricReceived - (card.yarnReceived ?? 0)) * row['纱比'] / 100
+      wip[index] = roundKg(oldWip + adjustment)
+    }
+  }
+
+  return wip
+}
+
 export async function lookupYarn(code) {
   const pool = await getPool()
   const query = statement => pool.request()
     .input('InputCardNo', sql.VarChar(50), code)
     .query(statement)
 
-  const [ordersResult, summaryResult, yarnResult] = await Promise.all([
-    query(ordersSql),
-    query(summarySql),
+  const [ordersResult, cardWeightsResult, yarnResult] = await Promise.all([
+    query(`
+      ${ordersSql}
+
+            ;WITH WeightCandidates AS (
+        SELECT BigCardNo, RequireWeight, 1 AS SourcePriority
+        FROM dbo.MILL_KNBigCard
+        WHERE BigCardNo = @InputCardNo
+
+        UNION ALL
+
+        SELECT b.BigCardNo, b.RequireWeight, 2 AS SourcePriority
+        FROM dbo.MILL_KNCard AS c
+        JOIN dbo.MILL_KNBigCard AS b ON b.BigCardNo = c.BigCardNo
+        WHERE c.CardNo = @InputCardNo
+      )
+      SELECT TOP (1) MAX(RequireWeight) AS RequireWeight
+      FROM WeightCandidates
+      GROUP BY SourcePriority
+      HAVING COUNT(DISTINCT BigCardNo) = 1
+         AND COUNT(DISTINCT RequireWeight) = 1
+      ORDER BY SourcePriority;
+    `),
+    query(yarnCardWeightsSql),
     query(yarnSql),
   ])
-  const totals = summaryResult.recordset[0]
+
+  const bigCardWeight = ordersResult.recordsets[1]?.[0]?.RequireWeight
+  const cardWeights = cardWeightsResult.recordset
+  const receivedCards = cardWeights.filter(card => card.fabricReceived != null)
+
+  const fabricReceived = receivedCards.length
+    ? receivedCards.reduce((total, card) => total + card.fabricReceived, 0)
+    : null
+
+  const received = receivedCards.length && receivedCards.every(card => card.yarnReceived != null)
+    ? roundKg(receivedCards.reduce((total, card) => total + card.yarnReceived, 0))
+    : null
+
+  const issued = fabricReceived != null || cardWeights.some(card => card.issued != null)
+    ? roundKg(cardWeights.reduce((total, card) => total + (card.issued ?? 0), 0))
+    : null
+
   const orders = ordersResult.recordset.map(row => ({
     productionOrder: row['生产单号'],
     clothCode: row['布编码'],
     clothName: row['布名称'],
-    quantity: row['数量'],
+    quantity: bigCardWeight ?? row['数量'],
   }))
-  const items = yarnResult.recordset.map(row => ({
+
+  const lineWip = getWipByYarnLine(yarnResult.recordset, cardWeights)
+  const items = yarnResult.recordset.map((row, index) => ({
     cardNo: row['大卡号'],
     yarnCode: row['纱线编码'],
     yarnName: row['纱线名称'],
@@ -100,12 +242,12 @@ export async function lookupYarn(code) {
     brand: row['纱牌'],
     quantity: row['领纱数'],
     yarnRatio: row['纱比'],
-    wip: row['在制品纱数'],
+    wip: lineWip[index],
     location: '',
     note: '',
   }))
 
-  if (!orders.length && !items.length && totals?.['总入库重量'] == null) {
+  if (!orders.length && !items.length && fabricReceived == null && issued == null) {
     const found = await query(`
       SELECT TOP (1) CardNo
       FROM MILL_KNCard
@@ -117,6 +259,7 @@ export async function lookupYarn(code) {
   const firstOrder = orders[0]
   const sameCloth = firstOrder && orders.every(order =>
     order.clothCode === firstOrder.clothCode && order.clothName === firstOrder.clothName)
+
   return {
     code,
     details: {
@@ -126,9 +269,10 @@ export async function lookupYarn(code) {
     },
     orders,
     items,
-    issued: totals?.['总发料数'] ?? null,
-    received: totals?.['总入库重量'] ?? null,
-    wip: totals?.['总在制品数'] ?? null,
+    issued,
+    fabricReceived,
+    received,
+    wip: received != null && issued != null ? roundKg(issued - received) : null,
   }
 }
 export async function searchGreigeTickets(term) {
@@ -155,10 +299,13 @@ export async function lookupGreige(ticket) {
       SELECT TOP (1)
         f.FabricNo AS ticket,
         f.CardNo AS workOrder,
+        p.OrderNos AS productionOrder,
+        m.RawCode AS clothCode,
         m.RawName AS clothName,
         f.NetWeight AS quantity
       FROM dbo.MILL_KNFabricInfo AS f
       LEFT JOIN dbo.MILL_KNCard AS c ON c.CardNo = f.CardNo
+      LEFT JOIN dbo.MILL_ScheduleOrderProdTask AS p ON p.Id = c.ScheduleTaskId
       LEFT JOIN dbo.MILL_MMMaterialRaw AS m ON m.MaterialId = c.MaterialId
       WHERE f.FabricNo = @Ticket
     `)

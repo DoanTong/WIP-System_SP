@@ -30,19 +30,53 @@ async function lookupWip(kind, code) {
   return data
 }
 
+const listeners = new Set()
+
+async function inventoryRequest(url, options, errorKey) {
+  let response
+  let payload
+  try {
+    response = await fetch(url, options)
+    payload = await response.json()
+  } catch {
+    throw new InventoryError(errorKey)
+  }
+  if (!response.ok) throw new InventoryError(payload?.error ?? errorKey)
+  return payload
+}
+
+async function changeInventory(action, rows) {
+  const result = await inventoryRequest('/api/wip/records', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, rows }),
+  }, 'storageUnavailable')
+  for (const listener of listeners) listener()
+  return result
+}
+
 export const inventoryRepository = {
-  async list() {
-    return []
+  async list(kind, filters = {}) {
+    const params = new URLSearchParams()
+    for (const key of ['month', 'code', 'status', 'department', 'materialType']) {
+      if (filters[key]) params.set(key, filters[key])
+    }
+    const result = await inventoryRequest(
+      `/api/wip/${encodeURIComponent(kind)}/history?${params}`, undefined, 'storageReadError',
+    )
+    if (!Array.isArray(result?.rows)) throw new InventoryError('storageReadError')
+    return result.rows
   },
 
   lookup: lookupWip,
   searchMaterials: requireApi,
-  create: requireApi,
-  edit: requireApi,
-  confirm: requireApi,
-  remove: requireApi,
+  create: rows => changeInventory('create', rows),
+  edit: rows => changeInventory('edit', rows),
+  confirm: rows => changeInventory('confirm', rows),
+  remove: rows => changeInventory('remove', rows),
 
-  subscribe() {
-    return () => { }
+  subscribe(listener) {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
   },
 }

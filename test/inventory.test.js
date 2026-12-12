@@ -4,19 +4,26 @@ import { makeTranslator, materialTypes, otherDepartments, validMonth, validQuant
 import { InventoryError, inventoryRepository } from '../src/repository.js'
 import { makeCsv } from '../src/report.js'
 
-test('lookups and writes report missing API configuration while history opens empty', async () => {
-  assert.deepEqual(await inventoryRepository.list('other', { month: '2026-12' }), [])
-  const operations = [
-    () => inventoryRepository.lookup('yarn', 'QA-ORDER'),
-    () => inventoryRepository.create([]),
-    () => inventoryRepository.edit([]),
-    () => inventoryRepository.confirm([]),
-    () => inventoryRepository.remove([]),
-  ]
-  for (const operation of operations) {
-    await assert.rejects(operation, error => error instanceof InventoryError && error.key === 'apiNotConfigured')
-  }
-  assert.doesNotThrow(inventoryRepository.subscribe(() => {}))
+test('inventory reads and writes use the API and notify history subscribers', async context => {
+  const calls = context.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (options?.method === 'POST') return new Response(JSON.stringify({ ok: true }))
+    return new Response(JSON.stringify({ rows: [{ id: 'saved-greige' }] }))
+  })
+  const changes = context.mock.fn()
+  const unsubscribe = inventoryRepository.subscribe(changes)
+  assert.deepEqual(await inventoryRepository.list('greige', { month: '2026-12', code: 'BHS1' }),
+    [{ id: 'saved-greige' }])
+  assert.equal(calls.mock.calls[0].arguments[0], '/api/wip/greige/history?month=2026-12&code=BHS1')
+  const entry = { kind: 'greige', ticket: 'F1', month: '2026-12', quantity: 44.8 }
+  await inventoryRepository.create([entry])
+  assert.equal(calls.mock.calls[1].arguments[0], '/api/wip/records')
+  assert.deepEqual(JSON.parse(calls.mock.calls[1].arguments[1].body), { action: 'create', rows: [entry] })
+  assert.equal(changes.mock.callCount(), 1)
+  unsubscribe()
+  await inventoryRepository.confirm([{ id: 'saved-greige', version: 1 }])
+  assert.equal(changes.mock.callCount(), 1)
+  await assert.rejects(() => inventoryRepository.searchMaterials({}),
+    error => error instanceof InventoryError && error.key === 'apiNotConfigured')
 })
 
 test('material and department options retain their order and have labels in both languages', () => {

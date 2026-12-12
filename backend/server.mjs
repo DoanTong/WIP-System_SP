@@ -4,6 +4,7 @@ import {
   lookupGreige, searchGreigeTickets,
   lookupDye, searchDyeVats,
 } from './database.mjs'
+import { changeInventory, InventoryRequestError, listInventory } from './inventory.mjs'
 
 function json(response, status, payload) {
   response.writeHead(status, {
@@ -13,18 +14,60 @@ function json(response, status, payload) {
   response.end(JSON.stringify(payload))
 }
 
+async function readJson(request) {
+  if (!/^application\/json\b/i.test(request.headers['content-type'] ?? '')) {
+    throw new InventoryRequestError('requiredFields', 415)
+  }
+  const chunks = []
+  let length = 0
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length
+    if (length > 1024 * 1024) break
+    chunks.push(chunk)
+  }
+  if (length > 1024 * 1024) {
+    request.resume()
+    throw new InventoryRequestError('requiredFields', 413)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    throw new InventoryRequestError('requiredFields')
+  }
+}
+
 async function handleRequest(request, response) {
   const url = new URL(request.url, 'http://127.0.0.1')
+  const history = /^\/api\/wip\/(yarn|greige|dye|other)\/history$/.exec(url.pathname)
+  const isMutation = url.pathname === '/api/wip/records'
+  if (history || isMutation) {
+    const method = history ? 'GET' : 'POST'
+    if (request.method !== method) {
+      response.setHeader('Allow', method)
+      return json(response, 405, { error: 'methodNotAllowed' })
+    }
+    try {
+      if (history) {
+        return json(response, 200, {
+          rows: await listInventory(history[1], Object.fromEntries(url.searchParams)),
+        })
+      }
+      const payload = await readJson(request)
+      await changeInventory(payload?.action, payload?.rows)
+      return json(response, 200, { ok: true })
+    } catch (error) {
+      if (error instanceof InventoryRequestError) return json(response, error.status, { error: error.message })
+      console.error('WIP inventory:', error.code ?? error.name)
+      return json(response, 503, { error: history ? 'storageReadError' : 'storageUnavailable' })
+    }
+  }
+
   const isHealth = url.pathname === '/api/health/db'
   const isGreige = url.pathname.startsWith('/api/wip/greige/')
   const isDye = url.pathname.startsWith('/api/wip/dye/')
   const isLookup = /^\/api\/wip\/(yarn|greige|dye)\/lookup$/.test(url.pathname)
   const isSuggestions = /^\/api\/wip\/(yarn|greige|dye)\/suggestions$/.test(url.pathname)
-  const isYarnHistory = url.pathname === '/api/wip/yarn/history'
-  // const isLookup = /^\/api\/wip\/(yarn|greige)\/lookup$/.test(url.pathname)
-  // const isSuggestions = /^\/api\/wip\/(yarn|greige)\/suggestions$/.test(url.pathname)
-
-  if (!isHealth && !isLookup && !isSuggestions && !isYarnHistory) {
+  if (!isHealth && !isLookup && !isSuggestions) {
     return json(response, 404, { error: 'notFound' })
   }
   if (request.method !== 'GET') {
@@ -39,17 +82,6 @@ async function handleRequest(request, response) {
   }
 
   try {
-    if (isYarnHistory) {
-      const filters = {
-        month: url.searchParams.get('month') ?? '',
-        code: url.searchParams.get('code') ?? '',
-        status: url.searchParams.get('status') ?? '',
-      }
-
-      return json(response, 200, {
-        rows: await listLegacyYarnHistory(filters),
-      })
-    }
     if (isHealth) return json(response, 200, { ok: true, ...await checkDatabase() })
     if (isSuggestions) {
       const term = url.searchParams.get('query')?.trim() ?? ''
