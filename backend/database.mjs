@@ -34,18 +34,20 @@ export async function checkDatabase() {
   `)
   return result.recordset[0]
 }
+
 export async function searchYarnCards(term) {
   const pool = await getPool()
   if (term === '') {
     const result = await pool.request().query(`
-    SELECT DISTINCT CardNo AS code
-    FROM dbo.MILL_KNCard
-    WHERE CardNo IS NOT NULL AND CardNo <> ''
-    ORDER BY CardNo
-  `)
+      SELECT DISTINCT CardNo AS code
+      FROM dbo.MILL_KNCard
+      WHERE CardNo IS NOT NULL AND CardNo <> ''
+      ORDER BY CardNo
+    `)
 
     return result.recordset.map(row => row.code.trim())
   }
+
   const result = await pool.request()
     .input('Term', sql.VarChar(50), term)
     .query(`
@@ -72,6 +74,7 @@ export async function searchYarnCards(term) {
 
   return result.recordset.map(row => row.code.trim())
 }
+
 const yarnCardWeightsSql = `
   ;WITH TargetCards AS (
     SELECT CardNo
@@ -183,33 +186,11 @@ export async function lookupYarn(code) {
     .query(statement)
 
   const [ordersResult, cardWeightsResult, yarnResult] = await Promise.all([
-    query(`
-      ${ordersSql}
-
-            ;WITH WeightCandidates AS (
-        SELECT BigCardNo, RequireWeight, 1 AS SourcePriority
-        FROM dbo.MILL_KNBigCard
-        WHERE BigCardNo = @InputCardNo
-
-        UNION ALL
-
-        SELECT b.BigCardNo, b.RequireWeight, 2 AS SourcePriority
-        FROM dbo.MILL_KNCard AS c
-        JOIN dbo.MILL_KNBigCard AS b ON b.BigCardNo = c.BigCardNo
-        WHERE c.CardNo = @InputCardNo
-      )
-      SELECT TOP (1) MAX(RequireWeight) AS RequireWeight
-      FROM WeightCandidates
-      GROUP BY SourcePriority
-      HAVING COUNT(DISTINCT BigCardNo) = 1
-         AND COUNT(DISTINCT RequireWeight) = 1
-      ORDER BY SourcePriority;
-    `),
+    query(ordersSql),
     query(yarnCardWeightsSql),
     query(yarnSql),
   ])
 
-  const bigCardWeight = ordersResult.recordsets[1]?.[0]?.RequireWeight
   const cardWeights = cardWeightsResult.recordset
   const receivedCards = cardWeights.filter(card => card.fabricReceived != null)
 
@@ -229,7 +210,7 @@ export async function lookupYarn(code) {
     productionOrder: row['生产单号'],
     clothCode: row['布编码'],
     clothName: row['布名称'],
-    quantity: bigCardWeight ?? row['数量'],
+    quantity: row['卡任务量'],
   }))
 
   const lineWip = getWipByYarnLine(yarnResult.recordset, cardWeights)
@@ -275,18 +256,19 @@ export async function lookupYarn(code) {
     wip: received != null && issued != null ? roundKg(issued - received) : null,
   }
 }
+
 export async function searchGreigeTickets(term) {
   const pool = await getPool()
   const result = await pool.request()
     .input('Term', sql.VarChar(50), term)
     .query(`
-            SELECT DISTINCT FabricNo AS ticket
-            FROM dbo.MILL_KNFabricInfo
-            WHERE FabricNo IS NOT NULL
-              AND FabricNo <> ''
-              AND (@Term = '' OR CHARINDEX(@Term, FabricNo) > 0)
-            ORDER BY ticket
-        `)
+      SELECT DISTINCT FabricNo AS ticket
+      FROM dbo.MILL_KNFabricInfo
+      WHERE FabricNo IS NOT NULL
+        AND FabricNo <> ''
+        AND (@Term = '' OR CHARINDEX(@Term, FabricNo) > 0)
+      ORDER BY ticket
+    `)
 
   return result.recordset.map(row => row.ticket.trim())
 }
@@ -319,18 +301,19 @@ export async function lookupGreige(ticket) {
     details: { ...row, ticket: code, unit: 'KGS', location: '', note: '' },
   }
 }
+
 export async function searchDyeVats(term) {
   const pool = await getPool()
   const result = await pool.request()
     .input('Term', sql.VarChar(50), term)
     .query(`
-            SELECT DISTINCT CylinderNo AS code
-            FROM dbo.MILL_QCFabricWIP
-            WHERE CylinderNo IS NOT NULL
-              AND CylinderNo <> ''
-              AND (@Term = '' OR CHARINDEX(@Term, CylinderNo) > 0)
-            ORDER BY code
-        `)
+      SELECT DISTINCT CylinderNo AS code
+      FROM dbo.MILL_QCFabricWIP
+      WHERE CylinderNo IS NOT NULL
+        AND CylinderNo <> ''
+        AND (@Term = '' OR CHARINDEX(@Term, CylinderNo) > 0)
+      ORDER BY code
+    `)
 
   return result.recordset.map(row => row.code.trim())
 }
@@ -354,39 +337,39 @@ export async function lookupDye(vat) {
       FROM dbo.view_NotReceivedWIP
       WHERE CylinderNo = @Vat;
 
-     SELECT DISTINCT ColorCode, JobNos, Ordercolor AS CustomerColor
+      SELECT DISTINCT ColorCode, JobNos, Ordercolor AS CustomerColor
       FROM dbo.MILL_PDCylinderMain
       WHERE CylinderNo = @Vat;
 
-;WITH FabricWeights AS (
-    SELECT DISTINCT FabricNo, NetWeight
-    FROM dbo.view_NotReceivedWIP
-    WHERE CylinderNo = @Vat
-),
-Preparation AS (
-    SELECT SUM(NetWeight) AS TotalWeight
-    FROM FabricWeights
-    HAVING COUNT(*) > 0
-       AND COUNT(*) = COUNT(DISTINCT NULLIF(TRIM(FabricNo), ''))
-       AND COUNT(*) = COUNT(NetWeight)
-       AND MIN(NetWeight) >= 0
-),
-Movement AS (
-    SELECT
-        MIN(CylinderInputQuantity) AS InputQuantity,
-        MIN(UPPER(TRIM(CylinderInputQuantityUnit))) AS InputUnit
-    FROM dbo.MILL_WipOnTheWay
-    WHERE CylinderNo = @Vat OR CylinderBusinessNo = @Vat
-    HAVING COUNT(DISTINCT CylinderInputQuantity) = 1
-       AND COUNT(DISTINCT NULLIF(UPPER(TRIM(CylinderInputQuantityUnit)), '')) = 1
-)
-SELECT CAST(ROUND(p.TotalWeight, 2) AS decimal(18, 2)) AS issued,
-       m.InputUnit AS unit
-FROM Preparation AS p
-CROSS JOIN Movement AS m
-WHERE m.InputUnit = 'KG'
-  AND p.TotalWeight > 0
-  AND ROUND(p.TotalWeight, 2) = ABS(ROUND(m.InputQuantity, 2));
+      ;WITH FabricWeights AS (
+        SELECT DISTINCT FabricNo, NetWeight
+        FROM dbo.view_NotReceivedWIP
+        WHERE CylinderNo = @Vat
+      ),
+      Preparation AS (
+        SELECT SUM(NetWeight) AS TotalWeight
+        FROM FabricWeights
+        HAVING COUNT(*) > 0
+           AND COUNT(*) = COUNT(DISTINCT NULLIF(TRIM(FabricNo), ''))
+           AND COUNT(*) = COUNT(NetWeight)
+           AND MIN(NetWeight) >= 0
+      ),
+      Movement AS (
+        SELECT
+          MIN(CylinderInputQuantity) AS InputQuantity,
+          MIN(UPPER(TRIM(CylinderInputQuantityUnit))) AS InputUnit
+        FROM dbo.MILL_WipOnTheWay
+        WHERE CylinderNo = @Vat OR CylinderBusinessNo = @Vat
+        HAVING COUNT(DISTINCT CylinderInputQuantity) = 1
+           AND COUNT(DISTINCT NULLIF(UPPER(TRIM(CylinderInputQuantityUnit)), '')) = 1
+      )
+      SELECT CAST(ROUND(p.TotalWeight, 2) AS decimal(18, 2)) AS issued,
+             m.InputUnit AS unit
+      FROM Preparation AS p
+      CROSS JOIN Movement AS m
+      WHERE m.InputUnit = 'KG'
+        AND p.TotalWeight > 0
+        AND ROUND(p.TotalWeight, 2) = ABS(ROUND(m.InputQuantity, 2));
     `)
 
   const [qcRows, dyeOrders, cylinderRows, issueRows] = result.recordsets
@@ -416,6 +399,7 @@ WHERE m.InputUnit = 'KG'
       orders.push(...orderResult.recordset)
     }
   }
+
   const qcClothCodes = unique(qcRows, 'RawNo')
   const clothCodes = qcClothCodes.length
     ? qcClothCodes
@@ -448,6 +432,7 @@ WHERE m.InputUnit = 'KG'
     if (names.length === 1) clothName = names[0]
     if (colorNames.length === 1) color = colorNames[0]
   }
+
   return {
     code,
     details: {

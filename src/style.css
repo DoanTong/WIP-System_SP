@@ -1339,3 +1339,17 @@ select {
   background: var(--accent-soft);
   color: var(--accent-hover);
 }
+
+.scan-grid.dye-scan-grid {
+  max-width: 760px;
+}
+
+.dye-scan-grid .dye-code-field {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 900px) {
+  .scan-grid.dye-scan-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

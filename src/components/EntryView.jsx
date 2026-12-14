@@ -49,10 +49,11 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
   const dyeLocked = !dyeDraft || busy
   const details = isDye ? dyeDraft : loaded?.details
   const sum = key => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0)
+  const completeWip = rows.length > 0 && rows.every(row => row.wip != null && row.wip !== '')
   const totals = [
-    { key: 'totalIssued', value: sum('quantity') },
-    { key: 'totalReceived', value: loaded?.received ?? 0 },
-    { key: 'totalWip', value: sum('wip') },
+    { key: 'totalIssued', value: loaded?.issued ?? sum('quantity') },
+    { key: 'totalReceived', value: loaded?.received ?? null },
+    { key: 'totalWip', value: dirty && completeWip ? sum('wip') : loaded?.wip ?? null },
   ]
   const otherRows = rows.length ? rows : otherResults
   const barcodeId = 'barcode-input-' + kind
@@ -262,7 +263,18 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
       <Trash2 size={16} />{t('delete')}{checked.length > 0 && ` (${checked.length})`}
     </button>
   )
-
+  const scanMonthField = (
+    <label className="field month-field">
+      <span>{t('month')} <i>*</i></span>
+      <input
+        value={month}
+        onChange={event => setMonth(event.target.value)}
+        type="month"
+        required
+        disabled={isDye && busy}
+      />
+    </label>
+  )
   return (
     <>
       <div className="page-header">
@@ -297,7 +309,26 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
             onSubmit={lookup}
             noValidate={!canScan}
           >
-            <div className="field">
+            {isDye && scanMonthField}
+
+            {isDye && (
+              <label className="field">
+                <span>{t('department')} <i>*</i></span>
+                <select
+                  value={dyeDepartment}
+                  onChange={event => setDyeDepartment(event.target.value)}
+                  disabled={busy}
+                  required
+                >
+                  <option value="">{t('select')}</option>
+                  {departments.map(department => (
+                    <option key={department} value={department}>{t(department)}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div className={isDye ? 'field dye-code-field' : 'field'}>
               <label htmlFor={barcodeId}>{t(scanField[kind])}</label>
               {(kind === 'yarn' || kind === 'greige' || (isDye && canScan)) ? (
                 <YarnCodeInput
@@ -336,33 +367,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
               )}
             </div>
 
-            <label className="field month-field">
-              <span>{t('month')} <i>*</i></span>
-              <input
-                value={month}
-                onChange={event => setMonth(event.target.value)}
-                type="month"
-                required
-                disabled={isDye && busy}
-              />
-            </label>
-
-            {isDye && (
-              <label className="field">
-                <span>{t('department')} <i>*</i></span>
-                <select
-                  value={dyeDepartment}
-                  onChange={event => setDyeDepartment(event.target.value)}
-                  disabled={busy}
-                  required
-                >
-                  <option value="">{t('select')}</option>
-                  {departments.map(department => (
-                    <option key={department} value={department}>{t(department)}</option>
-                  ))}
-                </select>
-              </label>
-            )}
+            {!isDye && scanMonthField}
           </form>
           {error && <p className="field-error" role="alert">{t(error)}</p>}
 
@@ -400,7 +405,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
                 {totals.map(item => (
                   <div key={item.key}>
                     <dt>{t(item.key)}</dt>
-                    <dd>{format(item.value, 'quantity')} <span>kg</span></dd>
+                    <dd>{format(item.value, 'quantity')}{item.value != null && <> <span>kg</span></>}</dd>
                   </div>
                 ))}
               </dl>
