@@ -10,13 +10,16 @@ export default function EntryTable({
   edits = [],
   checked = [],
   selectable,
+  canSelectRow = () => true,
   translate,
   format,
   onEdit,
   onSelect,
   renderCell,
 }) {
-  const allChecked = rows.length > 0 && rows.every(row => checked.includes(row.id))
+  const selectableRows = selectable ? rows.filter(canSelectRow) : []
+  const allChecked = selectableRows.length > 0 && selectableRows.every(row => checked.includes(row.id))
+  const partiallyChecked = !allChecked && selectableRows.some(row => checked.includes(row.id))
 
   function selectRow(id, enabled) {
     onSelect(enabled ? [...checked, id] : checked.filter(item => item !== id))
@@ -30,9 +33,14 @@ export default function EntryTable({
             <tr>
               {selectable && (
                 <th className="check-cell">
-                  <input type="checkbox" aria-label={translate('selectPage')} disabled={!rows.length}
-                    checked={allChecked} ref={input => { if (input) input.indeterminate = checked.length > 0 && !allChecked }}
-                    onChange={event => onSelect(event.target.checked ? rows.map(row => row.id) : [])} />
+                  <input
+                    type="checkbox"
+                    aria-label={translate('selectPage')}
+                    disabled={!selectableRows.length}
+                    checked={allChecked}
+                    ref={input => { if (input) input.indeterminate = partiallyChecked }}
+                    onChange={event => onSelect(event.target.checked ? selectableRows.map(row => row.id) : [])}
+                  />
                 </th>
               )}
               <th scope="col" className="index-cell">#</th>
@@ -51,8 +59,13 @@ export default function EntryTable({
                 <tr key={row.id ?? index} className={checked.includes(row.id) ? 'selected-row' : undefined}>
                   {selectable && (
                     <td className="check-cell">
-                      <input type="checkbox" aria-label={translate('row') + ' ' + (index + 1)} checked={checked.includes(row.id)}
-                        onChange={event => selectRow(row.id, event.target.checked)} />
+                      <input
+                        type="checkbox"
+                        aria-label={translate('row') + ' ' + (index + 1)}
+                        checked={checked.includes(row.id)}
+                        disabled={!canSelectRow(row)}
+                        onChange={event => selectRow(row.id, event.target.checked)}
+                      />
                     </td>
                   )}
                   <td className="index-cell">{index + 1}</td>
@@ -83,5 +96,10 @@ export default function EntryTable({
 }
 
 export function columnClass(key) {
-  return [numberFields.has(key) && 'numeric', wideFields.has(key) && 'wide-cell'].filter(Boolean).join(' ') || undefined
+  return [
+    numberFields.has(key) && 'numeric',
+    wideFields.has(key) && 'wide-cell',
+    key === 'materialCode' && 'material-code-cell',
+    key === 'materialName' && 'material-name-cell',
+  ].filter(Boolean).join(' ') || undefined
 }

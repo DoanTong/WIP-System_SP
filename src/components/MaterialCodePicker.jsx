@@ -64,17 +64,36 @@ export default function MaterialCodePicker({
     }, [open, listId])
     function openOptions(input) {
         const rect = input.getBoundingClientRect()
-        setPosition({ top: rect.bottom + 4, left: rect.left, width: rect.width })
+        const viewportWidth = document.documentElement.clientWidth
+        const nameInput = field === 'materialCode'
+            ? input.closest('tr')?.querySelector('.material-name-cell input')
+            : null
+        const nameRect = nameInput?.getBoundingClientRect()
+
+        const preferredWidth = nameRect ? nameRect.right - rect.left + 12 : rect.width
+        const width = Math.min(Math.max(420, preferredWidth), viewportWidth - 16)
+        const left = Math.max(8, Math.min(rect.left, viewportWidth - width - 8))
+        const nameOffset = nameRect ? nameRect.left - left : 128
+        const nameColumnStart = nameOffset >= 115 && width - nameOffset >= 145
+            ? nameOffset
+            : 128
+
+        setPosition({
+            top: rect.bottom + 4,
+            left,
+            width,
+            '--material-name-offset': `${nameColumnStart}px`,
+        })
     }
     function changeQuery(event) {
         const input = event.currentTarget
-        const rect = input.getBoundingClientRect()
+
 
         setQuery(input.value)
         setMatches([])
         setMessage('')
         setActiveIndex(-1)
-        setPosition({ top: rect.bottom + 4, left: rect.left, width: rect.width })
+        openOptions(input)
         if (row.materialId != null) onPick(null)
     }
 
@@ -151,7 +170,10 @@ export default function MaterialCodePicker({
                                     onMouseDown={event => event.preventDefault()}
                                     onClick={() => choose(item)}
                                 >
-                                    {item[field]}
+                                    <span className="material-suggestion-code">{item.materialCode}</span>
+                                    {item.materialName && (
+                                        <span className="material-suggestion-name">{item.materialName}</span>
+                                    )}
                                 </li>
                             ))}
                         </ul>

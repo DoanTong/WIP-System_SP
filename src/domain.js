@@ -113,6 +113,8 @@ export const dictionary = {
   add: ['Thêm kiểm kê', '新增盘点'],
   confirm: ['Xác nhận', '确认'],
   delete: ['Xóa', '删除'],
+  removeRow: ['Xóa', '移除'],
+  removeRow: ['Xóa', '移除'],
   reset: ['Đặt lại', '重置'],
   clearEntry: ['Xóa dữ liệu đang nhập', '清除录入'],
   columns: ['Cột hiển thị', '显示列'],
@@ -191,17 +193,6 @@ export const dictionary = {
 export function makeTranslator(language) {
   return key => dictionary[key]?.[language === 'zh' ? 1 : 0] ?? key
 }
-
-export const otherDepartments = [
-  'otherDeptWeaving',
-  'otherDeptDyeing',
-  'otherDeptEditing',
-  'otherDeptInspection',
-  'otherDeptQualityControl',
-  'otherDeptColor',
-  'otherDeptWarehouse',
-]
-
 export const departments = [
   'otherDeptDyeing',
   'otherDeptEditing',
@@ -213,6 +204,7 @@ export const departments = [
   'dyeDeptTechnical',
   'dyeDeptLaboratory',
 ]
+export const otherDepartments = departments
 export const materialTypes = [
   'materialDye',
   'materialProductionSupplies',

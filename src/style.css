@@ -1207,6 +1207,19 @@ select {
   }
 }
 
+.entry-table .material-code-cell {
+  min-width: 168px;
+}
+
+.entry-table .material-name-cell {
+  min-width: 260px;
+}
+
+.entry-table .material-code-cell input.cell-input,
+.entry-table .material-name-cell input.cell-input {
+  width: 100%;
+}
+
 .yarn-lines .entry-table th,
 .yarn-lines .entry-table td {
   padding-inline: 7px;
@@ -1286,7 +1299,40 @@ select {
 }
 
 .material-suggestions li {
+  display: grid;
+  grid-template-columns: calc(var(--material-name-offset, 128px) - 10px) minmax(0, 1fr);
+  align-items: center;
+  min-height: 38px;
   cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.material-suggestions li+li {
+  border-top: 1px solid var(--light-line);
+}
+
+.material-suggestion-code {
+  padding-right: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.material-suggestion-name {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.material-suggestion-code {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.material-suggestion-name {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .material-suggestions li:hover,

@@ -153,6 +153,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
       id: 'new-' + Date.now() + '-' + rowSeq.current++,
       materialCode: '', materialName: '', spec: '', quantity: '', unit: '', location: '', note: '',
     }
+    if (!rows.length) setChecked([])
     setRows(previous => [...previous, row])
     setDirty(true)
     setError('')
@@ -179,16 +180,41 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
     if (!isOther) scanInput.current?.focus()
   }
 
-  async function removeChecks() {
-    if (busy || !checked.length || !await ask('delete', 'deleteHelp', true)) return
-    const selection = new Set(checked)
+  async function removeRows(ids) {
+    if (busy || !ids.length) return
+
+    const selection = new Set(ids)
+    if (isOther && !rows.length) return removeOtherRecords(selection)
+    if (!await ask('delete', 'deleteHelp', true)) return
+
     const remaining = rows.filter(row => !selection.has(row.id))
     setRows(remaining)
-    setChecked([])
+    setChecked(previous => previous.filter(id => !selection.has(id)))
     setDirty(remaining.length > 0)
     setError('')
   }
+  async function removeOtherRecords(selection) {
+    const target = otherResults
+      .filter(row => row.status === 'draft' && selection.has(row.id))
+      .map(({ id, version }) => ({ id, version }))
 
+    if (!target.length || !await ask('delete', 'deleteHelp', true)) return
+
+    setBusy(true)
+    setError('')
+    try {
+      await repository.remove(target)
+      setOtherResults(previous =>
+        previous.filter(row => !selection.has(row.id) || row.status !== 'draft')
+      )
+      notify('deleted')
+      await loadOtherResults()
+    } catch (cause) {
+      reportError(cause)
+    } finally {
+      setBusy(false)
+    }
+  }
   async function save() {
     if (busy || scanPending || !rows.length) return
     setError('')
@@ -238,9 +264,14 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
       }))
       await repository.create(entries)
       clear()
-      if (isOther) setOtherResults([])
-      else scanInput.current?.focus()
       notify('saved')
+
+      if (isOther) {
+        setOtherResults([])
+        await loadOtherResults()
+      } else {
+        scanInput.current?.focus()
+      }
     } catch (cause) {
       reportError(cause)
     } finally {
@@ -254,7 +285,53 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
     setBusy(true)
     setError('')
     try {
-      setOtherResults(await repository.list('other', { materialType, month, department: departmentFilter }))
+      await loadOtherResults()
+    } catch (cause) {
+      reportError(cause)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function loadOtherResults() {
+    setChecked([])
+    setOtherResults(await repository.list('other', {
+      materialType,
+      month,
+      department: departmentFilter,
+    }))
+  }
+
+  function changeOtherFilter(setValue, value) {
+    setValue(value)
+    setOtherResults([])
+    if (!rows.length) setChecked([])
+    setError('')
+  }
+
+  async function changeOtherRecords(action) {
+    if (busy || rows.length) return
+
+    const target = otherResults
+      .filter(row => row.status === 'draft' && checked.includes(row.id))
+      .map(({ id, version }) => ({ id, version }))
+
+    if (!target.length) return
+
+    const deleting = action === 'remove'
+    const accepted = await ask(
+      deleting ? 'delete' : 'confirm',
+      deleting ? 'deleteHelp' : 'confirmHelp',
+      deleting,
+    )
+    if (!accepted) return
+
+    setBusy(true)
+    setError('')
+    try {
+      await repository[action](target)
+      notify(deleting ? 'deleted' : 'confirmedMessage')
+      await loadOtherResults()
     } catch (cause) {
       reportError(cause)
     } finally {
@@ -271,7 +348,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
   }
 
   const deleteButton = className => (
-    <button className={className} type="button" disabled={!checked.length || busy} onClick={removeChecks}>
+    <button className={className} type="button" disabled={!checked.length || busy} onClick={() => removeRows(checked)}>
       <Trash2 size={16} />{t('delete')}{checked.length > 0 && ` (${checked.length})`}
     </button>
   )
@@ -489,11 +566,21 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
               <form className="filter-grid" onSubmit={queryOther}>
                 <label className="field">
                   <span>{t('month')}</span>
-                  <input value={month} onChange={event => setMonth(event.target.value)} type="month" required />
+                  <input
+                    value={month}
+                    onChange={event => changeOtherFilter(setMonth, event.target.value)}
+                    type="month"
+                    disabled={busy}
+                    required
+                  />
                 </label>
                 <label className="field">
                   <span>{t('department')}</span>
-                  <select value={departmentFilter} onChange={event => setDepartmentFilter(event.target.value)}>
+                  <select
+                    value={departmentFilter}
+                    disabled={busy}
+                    onChange={event => changeOtherFilter(setDepartmentFilter, event.target.value)}
+                  >
                     <option value="">{t('all')}</option>
                     {otherDepartments.map(department => <option key={department} value={department}>{t(department)}</option>)}
                   </select>
@@ -518,15 +605,37 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
                     format={format}
                     notify={notify}
                   />
+                  {/* <button
+                    className="button"
+                    type="button"
+                    disabled={busy || rows.length > 0 || !checked.length}
+                    onClick={() => changeOtherRecords('confirm')}
+                  >
+                    <Check size={16} />{t('confirm')}
+                  </button> */}
                   <button className="button" type="button" disabled={busy} onClick={addRow}><Plus size={16} />{t('new')}</button>
                   {deleteButton('button danger')}
                 </div>
               </div>
               {error && <p className="field-error form-error" role="alert">{t(error)}</p>}
               <EntryTable rows={otherRows} columns={otherColumns} edits={rows.length ? (usesMaterialCatalog ? otherEditable : otherManualEditable) : []} checked={checked}
-                selectable={rows.length > 0} translate={t} format={format} onEdit={changeRow} onSelect={setChecked}
-                renderCell={(row, key) =>
-                  usesMaterialCatalog && rows.length > 0 && ['materialCode', 'materialName'].includes(key) ? (
+                selectable={otherRows.length > 0}
+                canSelectRow={row => !busy && row.status === 'draft'} translate={t} format={format} onEdit={changeRow} onSelect={setChecked}
+                renderCell={(row, key) => {
+                  if (key === 'status' && row.status === 'draft') {
+                    return (
+                      <button
+                        className="button danger-fill row-delete-button"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => removeRows([row.id])}
+                      >
+                        {t('removeRow')}
+                      </button>
+                    )
+                  }
+
+                  return usesMaterialCatalog && rows.length > 0 && ['materialCode', 'materialName'].includes(key) ? (
                     <MaterialCodePicker
                       row={row}
                       materialType={materialType}
@@ -535,7 +644,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
                       onPick={item => selectMaterial(row.id, item)}
                     />
                   ) : null
-                } />
+                }} />
             </section>
           ) : (
             <section className="card"><EmptyState title={t('chooseMaterialHelp')} /></section>

@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { makeTranslator, materialTypes, otherDepartments, validMonth, validQuantity } from '../src/domain.js'
+import { makeTranslator, materialTypes, otherDepartments, validMonth, validQuantity, departments } from '../src/domain.js'
 import { InventoryError, inventoryRepository } from '../src/repository.js'
 import { makeCsv } from '../src/report.js'
 
 test('inventory reads and writes use the API and notify history subscribers', async context => {
   const calls = context.mock.method(globalThis, 'fetch', async (path, options) => {
     if (options?.method === 'POST') return new Response(JSON.stringify({ ok: true }))
+    if (path.startsWith('/api/wip/other/materials?')) {
+      return Response.json({
+        materials: [{ materialCode: 'D-1', materialName: 'Dye' }],
+      })
+    }
     return new Response(JSON.stringify({ rows: [{ id: 'saved-greige' }] }))
   })
   const changes = context.mock.fn()
@@ -22,17 +27,22 @@ test('inventory reads and writes use the API and notify history subscribers', as
   unsubscribe()
   await inventoryRepository.confirm([{ id: 'saved-greige', version: 1 }])
   assert.equal(changes.mock.callCount(), 1)
-  await assert.rejects(() => inventoryRepository.searchMaterials({}),
-    error => error instanceof InventoryError && error.key === 'apiNotConfigured')
+  assert.deepEqual(await inventoryRepository.searchMaterials({
+    query: '',
+    materialType: 'materialDye',
+    field: 'materialCode',
+  }), [{ materialCode: 'D-1', materialName: 'Dye' }])
 })
 
 test('material and department options retain their order and have labels in both languages', () => {
   assert.deepEqual(materialTypes, [
     'materialDye', 'materialProductionSupplies', 'materialEquipmentHardware', 'materialOldNeedles', 'materialNewNeedles',
   ])
-  assert.deepEqual(otherDepartments, [
-    'otherDeptWeaving', 'otherDeptDyeing', 'otherDeptEditing', 'otherDeptInspection',
+  assert.deepEqual(otherDepartments, departments)
+  assert.deepEqual(departments, [
+    'otherDeptDyeing', 'otherDeptEditing', 'otherDeptInspection',
     'otherDeptQualityControl', 'otherDeptColor', 'otherDeptWarehouse',
+    'dyeDeptPlanning', 'dyeDeptTechnical', 'dyeDeptLaboratory',
   ])
   for (const lang of ['vi', 'zh']) {
     const translate = makeTranslator(lang)
