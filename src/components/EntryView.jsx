@@ -13,9 +13,10 @@ import YarnCodeInput from './YarnCodeInput.jsx'
 
 const dyeFields = ['vat', 'dyeOrder', 'workOrder', 'productionOrder', 'clothCode', 'composition', 'factoryColor', 'customerColor', 'color']
 const yarnFields = ['workOrder', 'clothCode', 'clothName']
-const otherEditable = ['quantity', 'location', 'note']
+const otherEditable = ['spec', 'quantity', 'unit', 'location', 'note']
+const otherManualEditable = ['materialCode', 'materialName', ...otherEditable]
 
-export default function EntryView({ kind, translate: t, format, notify, ask }) {
+export default function EntryView({ kind, translate: t, format, notify, ask, account }) {
   const [materialType, setMaterialType] = useState('')
   const [departmentFilter, setDepartmentFilter] = useState('')
   const [otherResults, setOtherResults] = useState([])
@@ -31,6 +32,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
   const scanInput = useRef(null)
   const rowSeq = useRef(0)
   const isOther = kind === 'other'
+  const usesMaterialCatalog = isOther && materialType === 'materialDye'
   const isDye = kind === 'dye'
   const canScan = !isDye || (validMonth(month) && departments.includes(dyeDepartment))
 
@@ -55,7 +57,15 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
     { key: 'totalReceived', value: loaded?.received ?? null },
     { key: 'totalWip', value: dirty && completeWip ? sum('wip') : loaded?.wip ?? null },
   ]
-  const otherRows = rows.length ? rows : otherResults
+  const otherRows = isOther && rows.length
+    ? rows.map(row => ({
+      ...row,
+      status: 'draft',
+      month,
+      department: departmentFilter,
+      createdBy: account?.username ?? '',
+    }))
+    : otherResults
   const barcodeId = 'barcode-input-' + kind
   const scanTitle = 'scan-title-' + kind
 
@@ -131,6 +141,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
       materialId: item?.materialId ?? null,
       materialCode: item?.materialCode ?? '',
       materialName: item?.materialName ?? '',
+      materialCategory: item?.materialCategory ?? '',
       spec: item?.spec ?? '',
       unit: item?.unit ?? '',
     } : row))
@@ -195,7 +206,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
       return
     }
 
-    if (isOther && rows.some(row => row.materialId == null)) {
+    if (usesMaterialCatalog && rows.some(row => row.materialId == null)) {
       notify('selectMaterialBeforeSave', 'warning')
       return
     }
@@ -223,11 +234,12 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
           productionOrder: row.productionOrder || productionOrder,
           unit: row.unit || 'KG',
         } : {}),
-        ...(isOther ? { materialType } : {}),
+        ...(isOther ? { materialType, department: departmentFilter } : {}),
       }))
       await repository.create(entries)
       clear()
-      if (!isOther) scanInput.current?.focus()
+      if (isOther) setOtherResults([])
+      else scanInput.current?.focus()
       notify('saved')
     } catch (cause) {
       reportError(cause)
@@ -511,10 +523,10 @@ export default function EntryView({ kind, translate: t, format, notify, ask }) {
                 </div>
               </div>
               {error && <p className="field-error form-error" role="alert">{t(error)}</p>}
-              <EntryTable rows={otherRows} columns={otherColumns} edits={rows.length ? otherEditable : []} checked={checked}
+              <EntryTable rows={otherRows} columns={otherColumns} edits={rows.length ? (usesMaterialCatalog ? otherEditable : otherManualEditable) : []} checked={checked}
                 selectable={rows.length > 0} translate={t} format={format} onEdit={changeRow} onSelect={setChecked}
                 renderCell={(row, key) =>
-                  rows.length > 0 && ['materialCode', 'materialName'].includes(key) ? (
+                  usesMaterialCatalog && rows.length > 0 && ['materialCode', 'materialName'].includes(key) ? (
                     <MaterialCodePicker
                       row={row}
                       materialType={materialType}

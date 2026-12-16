@@ -69,7 +69,18 @@ export const inventoryRepository = {
   },
 
   lookup: lookupWip,
-  searchMaterials: requireApi,
+  async searchMaterials({ query, materialType, field }) {
+    const params = new URLSearchParams({ query, materialType, field })
+    const result = await inventoryRequest(
+      `/api/wip/other/materials?${params}`,
+      undefined,
+      'materialLookupFailed',
+    )
+    if (!Array.isArray(result?.materials)) {
+      throw new InventoryError('materialLookupFailed')
+    }
+    return result.materials
+  },
   create: rows => changeInventory('create', rows),
   edit: rows => changeInventory('edit', rows),
   confirm: rows => changeInventory('confirm', rows),

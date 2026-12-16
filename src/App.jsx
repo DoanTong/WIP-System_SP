@@ -40,6 +40,14 @@ export default function App() {
     if (value == null || value === '') return '—'
     if (labelFields.has(key)) return t(value)
     if (numberFields.has(key) && Number.isFinite(Number(value))) return displayNumber.format(value)
+    if (key === 'operatedDate') {
+      return new Intl.DateTimeFormat('vi-VN', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        timeZone: 'Asia/Ho_Chi_Minh',
+      }).format(new Date(value))
+    }
     if (['createdAt', 'operatedAt', 'confirmedAt'].includes(key)) {
       const date = new Date(value)
       if (!Number.isNaN(date.getTime())) return displayTime.format(date)

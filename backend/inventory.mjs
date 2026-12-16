@@ -39,21 +39,23 @@ function fieldValue(kind, key, value, required = false) {
   return Number(value)
 }
 
-function validateEntry(entry) {
+function validateEntry(entry, username) {
   if (!isObject(entry) || !KINDS.includes(entry.kind)) throw new InventoryRequestError('requiredFields')
   const { kind, month } = entry
   if (typeof month !== 'string' || !validMonth(month)) throw new InventoryRequestError('invalidMonth')
   const requiredNumbers = kind === 'dye' ? ['issued', 'wip'] : [kind === 'yarn' ? 'wip' : 'quantity']
   const fields = new Set([...historyColumns[kind], ...extraFields[kind]])
-  for (const key of ['status', 'createdBy', 'createdAt', 'operatedBy', 'operatedAt', 'confirmedBy', 'confirmedAt', 'month']) fields.delete(key)
+  for (const key of ['status', 'createdBy', 'createdAt', 'operatedBy', 'operatedAt', 'confirmedBy', 'confirmedAt', 'month', 'operatedDate']) fields.delete(key)
   const record = { kind, month }
   for (const key of fields) record[key] = fieldValue(kind, key, entry[key], requiredNumbers.includes(key))
+
   if (requiredFields[kind].some(key => !record[key])) throw new InventoryRequestError('requiredFields')
   if ((kind === 'dye' && !departments.includes(record.department)) ||
-      (kind === 'other' && (!materialTypes.includes(record.materialType) ||
-        (record.department && !otherDepartments.includes(record.department))))) {
+    (kind === 'other' && (!materialTypes.includes(record.materialType) ||
+      (record.department && !otherDepartments.includes(record.department))))) {
     throw new InventoryRequestError('requiredFields')
   }
+  if (kind === 'other') record.createdBy = username
   return record
 }
 
@@ -101,11 +103,23 @@ export async function listInventory(kind, filters) {
       ORDER BY created_at DESC, id DESC;
     `)
 
-  return result.recordset.map(row => ({
-    ...JSON.parse(row.details),
-    id: row.id, status: row.status, version: row.version,
-    createdAt: row.created_at, operatedAt: row.operated_at, confirmedAt: row.confirmed_at,
-  }))
+  return result.recordset.map(row => {
+    const details = JSON.parse(row.details)
+    const operatedAt = kind === 'other' && row.version === 1 && !details.operatedBy
+      ? null
+      : row.operated_at
+
+    return {
+      ...details,
+      id: row.id,
+      status: row.status,
+      version: row.version,
+      createdAt: row.created_at,
+      operatedAt,
+      confirmedAt: row.confirmed_at,
+      ...(kind === 'other' ? { operatedDate: operatedAt } : {}),
+    }
+  })
 }
 
 async function insertInventory(transaction, record) {
@@ -131,11 +145,10 @@ function forDraft(transaction, entry) {
     .input('id', sql.UniqueIdentifier, entry.id)
     .input('version', sql.Int, entry.version)
 }
-
-async function updateDraft(transaction, action, entry) {
+async function updateDraft(transaction, action, entry, username) {
   const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
   if (!isObject(entry) || !uuid.test(text(entry.id)) || !Number.isInteger(entry.version) ||
-      entry.version < 1 || entry.version >= 2147483647) {
+    entry.version < 1 || entry.version >= 2147483647) {
     throw new InventoryRequestError('requiredFields')
   }
 
@@ -144,12 +157,20 @@ async function updateDraft(transaction, action, entry) {
   if (action === 'remove') {
     result = await forDraft(transaction, entry).query(`DELETE FROM dbo.inventory_record ${guard};`)
   } else if (action === 'confirm') {
-    result = await forDraft(transaction, entry).query(`
-      UPDATE dbo.inventory_record
-      SET status = 'confirmed', confirmed_at = SYSUTCDATETIME(),
-          operated_at = SYSUTCDATETIME(), version = version + 1
-      ${guard};
-    `)
+    result = await forDraft(transaction, entry)
+      .input('operator', sql.NVarChar(sql.MAX), username)
+      .query(`
+        UPDATE dbo.inventory_record
+        SET status = 'confirmed',
+            confirmed_at = SYSUTCDATETIME(),
+            operated_at = SYSUTCDATETIME(),
+            version = version + 1,
+            details = CASE WHEN kind = 'other'
+              THEN JSON_MODIFY(details, '$.operatedBy', @operator)
+              ELSE details
+            END
+        ${guard};
+      `)
   } else {
     if (!isObject(entry.changes)) throw new InventoryRequestError('requiredFields')
     const selected = await forDraft(transaction, entry).query(`
@@ -158,6 +179,7 @@ async function updateDraft(transaction, action, entry) {
     const row = selected.recordset[0]
     if (!row) throw new InventoryRequestError('recordChanged', 409)
     const record = JSON.parse(row.details)
+    if (row.kind === 'other') record.operatedBy = username
     for (const [key, value] of Object.entries(entry.changes)) {
       if (!editableHistory[row.kind].includes(key)) throw new InventoryRequestError('requiredFields')
       record[key] = fieldValue(row.kind, key, value, true)
@@ -176,20 +198,33 @@ async function updateDraft(transaction, action, entry) {
   if (result.rowsAffected[0] !== 1) throw new InventoryRequestError('recordChanged', 409)
 }
 
-export async function changeInventory(action, rows) {
-  if (!['create', 'edit', 'confirm', 'remove'].includes(action)) throw new InventoryRequestError('requiredFields')
-  if (!Array.isArray(rows) || !rows.length) throw new InventoryRequestError('missingRows')
-  const entries = action === 'create' ? rows.map(validateEntry) : rows
+export async function changeInventory(action, rows, account) {
+  if (!['create', 'edit', 'confirm', 'remove'].includes(action)) {
+    throw new InventoryRequestError('requiredFields')
+  }
+  if (!Array.isArray(rows) || !rows.length) {
+    throw new InventoryRequestError('missingRows')
+  }
+
+  const username = text(account?.username)
+  const entries = action === 'create'
+    ? rows.map(entry => validateEntry(entry, username))
+    : rows
+
   const transaction = (await getInventoryPool()).transaction()
   await transaction.begin()
+
   try {
     for (const entry of entries) {
-      if (action === 'create') await insertInventory(transaction, entry)
-      else await updateDraft(transaction, action, entry)
+      if (action === 'create') {
+        await insertInventory(transaction, entry)
+      } else {
+        await updateDraft(transaction, action, entry, username)
+      }
     }
     await transaction.commit()
   } catch (error) {
-    await transaction.rollback().catch(() => {})
+    await transaction.rollback().catch(() => { })
     if (action === 'create' && [2601, 2627].includes(error.number)) {
       throw new InventoryRequestError('duplicateRecord', 409)
     }

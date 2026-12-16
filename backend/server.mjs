@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import {
   checkDatabase, lookupYarn, searchYarnCards,
   lookupGreige, searchGreigeTickets,
-  lookupDye, searchDyeVats,
+  lookupDye, searchDyeVats, searchDyeMaterials,
 } from './database.mjs'
 import { changeInventory, InventoryRequestError, listInventory } from './inventory.mjs'
 
@@ -53,7 +53,7 @@ async function handleRequest(request, response) {
         })
       }
       const payload = await readJson(request)
-      await changeInventory(payload?.action, payload?.rows)
+      await changeInventory(payload?.action, payload?.rows, request.user)
       return json(response, 200, { ok: true })
     } catch (error) {
       if (error instanceof InventoryRequestError) return json(response, error.status, { error: error.message })
@@ -67,7 +67,8 @@ async function handleRequest(request, response) {
   const isDye = url.pathname.startsWith('/api/wip/dye/')
   const isLookup = /^\/api\/wip\/(yarn|greige|dye)\/lookup$/.test(url.pathname)
   const isSuggestions = /^\/api\/wip\/(yarn|greige|dye)\/suggestions$/.test(url.pathname)
-  if (!isHealth && !isLookup && !isSuggestions) {
+  const isMaterials = url.pathname === '/api/wip/other/materials'
+  if (!isHealth && !isLookup && !isSuggestions && !isMaterials) {
     return json(response, 404, { error: 'notFound' })
   }
   if (request.method !== 'GET') {
@@ -83,6 +84,19 @@ async function handleRequest(request, response) {
 
   try {
     if (isHealth) return json(response, 200, { ok: true, ...await checkDatabase() })
+    if (isMaterials) {
+      const materialType = url.searchParams.get('materialType')
+      const field = url.searchParams.get('field')
+      const term = url.searchParams.get('query')?.trim() ?? ''
+
+      if (materialType !== 'materialDye' ||
+        !['materialCode', 'materialName'].includes(field) ||
+        term.length > 100 || /[\x00-\x1f\x7f]/.test(term)) {
+        return json(response, 400, { error: 'requiredFields' })
+      }
+
+      return json(response, 200, { materials: await searchDyeMaterials(term, field) })
+    }
     if (isSuggestions) {
       const term = url.searchParams.get('query')?.trim() ?? ''
 
@@ -100,6 +114,12 @@ async function handleRequest(request, response) {
     return json(response, 200, data)
   } catch (error) {
     console.error('SQL Server:', error.code ?? error.name, error.number ?? '', error.message)
+    if (isMaterials) {
+      const notConfigured = ['DYE_CATALOG_NOT_CONFIGURED', 'DB_NOT_CONFIGURED'].includes(error.code)
+      return json(response, 503, {
+        error: notConfigured ? 'materialCatalogNotConfigured' : 'materialLookupFailed',
+      })
+    }
     const key = error.code === 'DB_NOT_CONFIGURED' ? 'apiNotConfigured' : 'yarnLookupFailed'
     return json(response, 503, { error: key })
   }

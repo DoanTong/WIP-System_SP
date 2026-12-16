@@ -67,6 +67,8 @@ export const dictionary = {
   totalWip: ['Tổng WIP kiểm kê', '总在制品数'],
   quantity: ['Số lượng', '数量'],
   wip: ['Số lượng WIP', '在制品数量'],
+  materialCategory: ['Phân loại', '分类'],
+  operatedDate: ['Ngày thao tác', '操作日期'],
   yarnCode: ['Mã sợi', '纱线编码'],
   yarnName: ['Tên sợi', '纱线名称'],
   brand: ['Nhãn sợi', '纱牌'],
@@ -160,6 +162,8 @@ export const dictionary = {
   recordChanged: ['Bản ghi đã thay đổi. Hãy bỏ chỉnh sửa và tải lại dữ liệu.', '记录已更新，请取消编辑后重新载入数据。'],
   storageUnavailable: ['Không thể lưu kiểm kê trên máy chủ.', '无法在服务器上保存盘点记录。'],
   storageReadError: ['Không tải được lịch sử kiểm kê từ máy chủ.', '无法从服务器加载盘点记录。'],
+  materialCatalogNotConfigured: ['Chưa cấu hình danh mục thuốc nhuộm và hóa chất từ ERP.', '尚未配置 ERP 染化料目录。'],
+  materialLookupFailed: ['Không tra cứu được danh mục vật liệu từ ERP.', '无法查询 ERP 物料目录。'],
   exported: ['Đã tạo báo cáo CSV theo bộ lọc.', '已按筛选条件生成 CSV 报表。'],
   departmentWeaving: ['Dệt', '织造'],
   departmentDyeing: ['Nhuộm', '染色'],
@@ -227,6 +231,12 @@ export const editableHistory = {
   other: ['materialName', 'quantity', 'unit', 'location', 'note'],
 }
 
+
+export const otherColumns = [
+  'status', 'materialCode', 'materialCategory', 'materialName', 'unit',
+  'spec', 'quantity', 'location', 'department', 'note', 'month',
+  'createdBy', 'createdAt', 'operatedBy', 'operatedAt', 'operatedDate',
+]
 export const historyColumns = {
   yarn: ['status', 'productionOrder', 'workOrder', 'yarnCode', 'yarnName', 'month', 'factoryLot',
     'supplierLot', 'brand', 'wip', 'unit', 'location', 'note', 'createdBy', 'createdAt', 'operatedBy', 'operatedAt', 'confirmedBy', 'confirmedAt'],
@@ -235,13 +245,13 @@ export const historyColumns = {
   dye: ['status', 'productionOrder', 'vat', 'workOrder', 'clothCode', 'clothName', 'month',
     'factoryColor', 'color', 'wip', 'unit', 'note', 'department', 'location', 'issued', 'createdBy',
     'createdAt', 'operatedBy', 'operatedAt', 'confirmedBy', 'confirmedAt'],
-  other: ['status', 'materialCode', 'materialName', 'month', 'quantity', 'unit', 'location', 'note', 'createdBy', 'createdAt'],
+  other: otherColumns,
 }
 
 export const orderColumns = ['productionOrder', 'clothCode', 'clothName', 'quantity']
 export const yarnColumns = ['yarnCode', 'yarnName', 'brand', 'supplierLot', 'factoryLot', 'quantity', 'wip', 'unit', 'location', 'note']
 export const greigeColumns = ['workOrder', 'ticket', 'clothName', 'quantity', 'unit', 'location', 'note']
-export const otherColumns = ['materialCode', 'materialName', 'spec', 'quantity', 'unit', 'location', 'note']
+// export const otherColumns = ['materialCode', 'materialName', 'spec', 'quantity', 'unit', 'location', 'note']
 export const numberFields = new Set(['quantity', 'wip', 'received', 'issued'])
 export const wideFields = new Set(['clothName', 'yarnName', 'materialName', 'note', 'createdAt', 'operatedAt', 'confirmedAt'])
 export const labelFields = new Set(['status', 'department', 'materialType'])

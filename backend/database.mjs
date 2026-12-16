@@ -34,7 +34,48 @@ export async function checkDatabase() {
   `)
   return result.recordset[0]
 }
+export async function searchDyeMaterials(term, field) {
+  const source = await readFile(
+    new URL('./sql/dye-materials.sql', import.meta.url),
+    'utf8',
+  ).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return ''
+  })
 
+  const catalog = source.trim().replace(/;\s*$/, '')
+  if (!catalog) {
+    throw Object.assign(new Error('Missing ERP dye materials query'), {
+      code: 'DYE_CATALOG_NOT_CONFIGURED',
+    })
+  }
+
+  const pool = await getPool()
+  const result = await pool.request()
+    .input('Term', sql.NVarChar(100), term)
+    .input('Field', sql.VarChar(20), field)
+    .query(`
+      SELECT DISTINCT 
+    materialId, materialCode, materialName, materialCategory, spec, unit
+      FROM (${catalog}) AS DyeCatalog
+      WHERE (@Term = N'' OR CHARINDEX(
+    @Term,
+    CASE WHEN @Field = 'materialName' THEN materialName ELSE materialCode END
+) > 0)
+        AND NULLIF(LTRIM(RTRIM(materialCode)), '') IS NOT NULL
+      ORDER BY materialCode, materialName, materialId;
+    `)
+
+  const text = value => String(value ?? '').trim()
+  return result.recordset.map(row => ({
+    materialId: row.materialId,
+    materialCode: text(row.materialCode),
+    materialName: text(row.materialName),
+    materialCategory: text(row.materialCategory),
+    spec: text(row.spec),
+    unit: text(row.unit),
+  }))
+}
 export async function searchYarnCards(term) {
   const pool = await getPool()
   if (term === '') {

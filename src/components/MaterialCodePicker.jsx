@@ -19,7 +19,7 @@ export default function MaterialCodePicker({
 
     useEffect(() => {
         const term = query.trim()
-        if (!open || !term || !materialType) return
+        if (!open || !materialType) return
 
         let stale = false
 
@@ -39,7 +39,7 @@ export default function MaterialCodePicker({
 
                 setMessage(cause instanceof InventoryError ? cause.key : 'storageUnavailable')
             }
-        }, 250)
+        }, term ? 250 : 0)
 
         return () => {
             stale = true
@@ -62,7 +62,10 @@ export default function MaterialCodePicker({
             window.removeEventListener('resize', closeOnMove)
         }
     }, [open, listId])
-
+    function openOptions(input) {
+        const rect = input.getBoundingClientRect()
+        setPosition({ top: rect.bottom + 4, left: rect.left, width: rect.width })
+    }
     function changeQuery(event) {
         const input = event.currentTarget
         const rect = input.getBoundingClientRect()
@@ -122,6 +125,8 @@ export default function MaterialCodePicker({
                     : undefined}
                 autoComplete="off"
                 value={row.materialId != null ? (row[field] ?? '') : query}
+                onFocus={event => openOptions(event.currentTarget)}
+                onClick={event => openOptions(event.currentTarget)}
                 onChange={changeQuery}
                 onKeyDown={handleKeyDown}
                 onBlur={() => {

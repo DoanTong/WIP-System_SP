@@ -5,23 +5,12 @@ import {
     historyColumns,
     localMonth,
     numberFields,
-    otherColumns,
     otherDepartments,
     validMonth,
 } from '../domain.js'
 import { InventoryError, inventoryRepository } from '../repository.js'
 
-const otherReportColumns = [
-    'status',
-    ...otherColumns,
-    'materialType',
-    'department',
-    'month',
-    'createdBy',
-    'createdAt',
-    'operatedBy',
-    'operatedAt',
-]
+const otherReportColumns = [...historyColumns.other, 'materialType']
 
 const departmentsByKind = {
     dye: departments,
