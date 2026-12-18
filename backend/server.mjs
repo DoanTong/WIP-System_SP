@@ -48,15 +48,18 @@ async function handleRequest(request, response) {
     }
     try {
       if (history) {
-        return json(response, 200, {
-          rows: await listInventory(history[1], Object.fromEntries(url.searchParams)),
-        })
+        const filters = Object.fromEntries(url.searchParams)
+        const result = await listInventory(history[1], filters)
+        return json(response, 200, result)
       }
       const payload = await readJson(request)
       await changeInventory(payload?.action, payload?.rows, request.user)
       return json(response, 200, { ok: true })
     } catch (error) {
-      if (error instanceof InventoryRequestError) return json(response, error.status, { error: error.message })
+      if (error instanceof InventoryRequestError) return json(response, error.status, {
+        error: error.message,
+        details: error.details,
+      })
       console.error('WIP inventory:', error.code ?? error.name)
       return json(response, 503, { error: history ? 'storageReadError' : 'storageUnavailable' })
     }

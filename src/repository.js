@@ -41,7 +41,11 @@ async function inventoryRequest(url, options, errorKey) {
   } catch {
     throw new InventoryError(errorKey)
   }
-  if (!response.ok) throw new InventoryError(payload?.error ?? errorKey)
+  if (!response.ok) {
+    const error = new InventoryError(payload?.error ?? errorKey)
+    error.details = payload?.details
+    throw error
+  }
   return payload
 }
 
@@ -54,19 +58,28 @@ async function changeInventory(action, rows) {
   for (const listener of listeners) listener()
   return result
 }
+async function readHistory(kind, filters = {}) {
+  const params = new URLSearchParams()
+  for (const key of ['month', 'code', 'status', 'department', 'materialType']) {
+    if (filters[key]) params.set(key, filters[key])
+  }
 
+  const result = await inventoryRequest(
+    `/api/wip/${encodeURIComponent(kind)}/history?${params}`,
+    undefined,
+    'storageReadError',
+  )
+
+  if (!Array.isArray(result?.rows)) throw new InventoryError('storageReadError')
+  return result
+}
 export const inventoryRepository = {
-  async list(kind, filters = {}) {
-    const params = new URLSearchParams()
-    for (const key of ['month', 'code', 'status', 'department', 'materialType']) {
-      if (filters[key]) params.set(key, filters[key])
-    }
-    const result = await inventoryRequest(
-      `/api/wip/${encodeURIComponent(kind)}/history?${params}`, undefined, 'storageReadError',
-    )
-    if (!Array.isArray(result?.rows)) throw new InventoryError('storageReadError')
-    return result.rows
+  async list(kind, filters) {
+    const { rows, warning } = await readHistory(kind, filters)
+    if (warning) throw new InventoryError(warning)
+    return rows
   },
+  listOther: filters => readHistory('other', filters),
 
   lookup: lookupWip,
   async searchMaterials({ query, materialType, field }) {

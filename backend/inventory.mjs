@@ -5,7 +5,7 @@ import {
   historyField, materialTypes, normalize, numberFields, otherDepartments,
   otherColumns, recordKey, validMonth, validQuantity, yarnColumns,
 } from '../src/domain.js'
-
+import { lookupDye } from './database.mjs'
 const extraFields = {
   yarn: yarnColumns,
   greige: greigeColumns,
@@ -78,6 +78,7 @@ async function getInventoryPool() {
 
 export async function listInventory(kind, filters) {
   const { month = '', code = '', status = '', department = '', materialType = '' } = filters
+
   if (!KINDS.includes(kind) || (status && !['draft', 'confirmed'].includes(status))) {
     throw new InventoryRequestError('requiredFields')
   }
@@ -103,7 +104,7 @@ export async function listInventory(kind, filters) {
       ORDER BY created_at DESC, id DESC;
     `)
 
-  return result.recordset.map(row => {
+  const rows = result.recordset.map(row => {
     const details = JSON.parse(row.details)
     const operatedAt = kind === 'other' && row.version === 1 && !details.operatedBy
       ? null
@@ -120,6 +121,33 @@ export async function listInventory(kind, filters) {
       ...(kind === 'other' ? { operatedDate: operatedAt } : {}),
     }
   })
+
+  if (kind !== 'dye') return { rows }
+
+  const vats = [...new Set(rows
+    .filter(row => !text(row.workOrder))
+    .map(row => normalize(row.vat))
+    .filter(Boolean))]
+  const workOrders = new Map()
+
+  for (let index = 0; index < vats.length; index += 5) {
+    const batch = vats.slice(index, index + 5)
+    const results = await Promise.allSettled(batch.map(vat => lookupDye(vat)))
+
+    for (const [offset, result] of results.entries()) {
+      if (result.status === 'fulfilled') {
+        const workOrder = text(result.value?.details?.workOrder)
+        if (workOrder) workOrders.set(batch[offset], workOrder)
+      }
+    }
+  }
+
+  return {
+    rows: rows.map(row => {
+      const workOrder = workOrders.get(normalize(row.vat))
+      return !text(row.workOrder) && workOrder ? { ...row, workOrder } : row
+    }),
+  }
 }
 
 async function insertInventory(transaction, record) {
@@ -211,11 +239,14 @@ export async function changeInventory(action, rows, account) {
     ? rows.map(entry => validateEntry(entry, username))
     : rows
 
-  const transaction = (await getInventoryPool()).transaction()
+  const pool = await getInventoryPool()
+  const transaction = pool.transaction()
+  let rowIndex = 0
   await transaction.begin()
 
   try {
-    for (const entry of entries) {
+    for (const [index, entry] of entries.entries()) {
+      rowIndex = index
       if (action === 'create') {
         await insertInventory(transaction, entry)
       } else {
@@ -225,9 +256,34 @@ export async function changeInventory(action, rows, account) {
     await transaction.commit()
   } catch (error) {
     await transaction.rollback().catch(() => { })
-    if (action === 'create' && [2601, 2627].includes(error.number)) {
-      throw new InventoryRequestError('duplicateRecord', 409)
+    if (action !== 'create' || ![2601, 2627].includes(error.number)) {
+      throw error
     }
-    throw error
+
+    const duplicate = new InventoryRequestError('duplicateRecord', 409)
+    const entry = entries[rowIndex]
+    if (entry.kind !== 'other') throw duplicate
+
+    const key = recordKey(entry)
+    const previousIndex = entries.findIndex((row, index) =>
+      index < rowIndex && recordKey(row) === key
+    )
+
+    const existing = previousIndex >= 0 ? null : await pool.request()
+      .input('recordKey', sql.Binary(32), createHash('sha256').update(key).digest())
+      .query('SELECT department, status FROM dbo.inventory_record WHERE record_key = @recordKey;')
+      .then(result => result.recordset[0] ?? null)
+      .catch(() => null)
+
+    duplicate.details = {
+      row: rowIndex + 1,
+      materialCode: entry.materialCode,
+      materialType: entry.materialType,
+      month: entry.month,
+      location: entry.location,
+      previousRow: previousIndex >= 0 ? previousIndex + 1 : null,
+      existing,
+    }
+    throw duplicate
   }
 }

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import sql from 'mssql'
+import { makeTranslator, normalize, otherDepartments } from '../src/domain.js'
 
 const [ordersSql, yarnSql] = await Promise.all(
   ['orders.sql', 'yarn.sql'].map(name =>
@@ -33,6 +34,41 @@ export async function checkDatabase() {
     SELECT TOP (0) CardNo FROM v_tracProdOrderIssue_K;
   `)
   return result.recordset[0]
+}
+export async function listErpDyeMaterialHistory({ month, code = '' }) {
+  const pool = await getPool()
+  const { recordset } = await pool.request()
+    .input('Month', sql.VarChar(7), month)
+    .input('Code', sql.NVarChar(sql.MAX), code)
+    .query(`
+      DECLARE @FromDate date = CONVERT(date, @Month + '-01', 23);
+
+      SELECT
+        CONVERT(varchar(20), Id) AS materialId,
+        TRIM(ChemicCode) AS materialCode,
+        TRIM(ChemicName) AS materialName,
+        TRIM(sMaterialGroup) AS materialCategory,
+        COALESCE(NULLIF(TRIM(InventoryUnit), ''), TRIM(Unit)) AS unit,
+        TRIM(Department) AS department
+      FROM dbo.MILL_PdFnChemic
+      WHERE Enabled = 1
+        AND TimeLastMod >= @FromDate
+        AND TimeLastMod < DATEADD(month, 1, @FromDate)
+        AND NULLIF(TRIM(ChemicCode), '') IS NOT NULL
+        AND (@Code = N'' OR CHARINDEX(@Code, UPPER(ChemicCode)) > 0)
+      ORDER BY ChemicCode, Id;
+    `)
+
+  return recordset.map(({ materialId, ...material }) => ({
+    ...material,
+    id: 'erp:' + materialId,
+    kind: 'other',
+    source: 'erp',
+    materialType: 'materialDye',
+    month,
+    quantity: null,
+    status: 'notCounted',
+  }))
 }
 export async function searchDyeMaterials(term, field) {
   const source = await readFile(
@@ -364,9 +400,29 @@ export async function lookupDye(vat) {
   const result = await pool.request()
     .input('Vat', sql.VarChar(50), vat)
     .query(`
-      SELECT DISTINCT CylinderNo, CardNo, RawNo, QuantityUnit
-      FROM dbo.MILL_QCFabricWIP
-      WHERE CylinderNo = @Vat;
+      SELECT DISTINCT
+    q.CylinderNo, q.CardNo, q.RawNo, q.QuantityUnit,
+    fabric.CardNo AS FabricCardNo,
+    card.CardNo AS DirectCardNo
+FROM dbo.MILL_QCFabricWIP AS q
+LEFT JOIN dbo.MILL_KNCard AS card
+    ON card.CardNo = NULLIF(TRIM(q.CardNo), '')
+OUTER APPLY (
+    SELECT TOP (1) WITH TIES f.CardNo
+    FROM dbo.MILL_KNFabricInfo AS f
+    WHERE f.FabricNo IN (
+        NULLIF(TRIM(q.FabricNo), ''),
+        NULLIF(TRIM(q.ParentFabricNo), ''),
+        NULLIF(TRIM(q.RootFabricNo), '')
+    )
+      AND NULLIF(TRIM(f.CardNo), '') IS NOT NULL
+    ORDER BY CASE
+        WHEN f.FabricNo = TRIM(q.FabricNo) THEN 1
+        WHEN f.FabricNo = TRIM(q.ParentFabricNo) THEN 2
+        ELSE 3
+    END
+) AS fabric
+WHERE q.CylinderNo = @Vat;
 
       SELECT OrderNo, ColorCode
       FROM dbo.view_ReceivedWIP
@@ -411,9 +467,16 @@ export async function lookupDye(vat) {
       WHERE m.InputUnit = 'KG'
         AND p.TotalWeight > 0
         AND ROUND(p.TotalWeight, 2) = ABS(ROUND(m.InputQuantity, 2));
+        SELECT DISTINCT TRIM(i.CardNo) AS IssuedCardNo
+FROM dbo.MILL_PDFabricPreparation AS p
+JOIN dbo.MILL_PDFabricPreparationIssue AS i ON i.HeaderId = p.Id
+WHERE p.CylinderNo = @Vat
+  AND p.Status = 10
+  AND NULLIF(TRIM(i.CardNo), '') IS NOT NULL
+ORDER BY IssuedCardNo;
     `)
 
-  const [qcRows, dyeOrders, cylinderRows, issueRows] = result.recordsets
+  const [qcRows, dyeOrders, cylinderRows, issueRows, fabricIssueRows] = result.recordsets
   if (!qcRows.length) return null
 
   const unique = (rows, key) => [...new Set(
@@ -440,7 +503,13 @@ export async function lookupDye(vat) {
       orders.push(...orderResult.recordset)
     }
   }
-
+  const workOrders = [...new Set(qcRows.map(row => {
+    const qcCard = String(row.CardNo ?? '').trim()
+    return String(row.FabricCardNo ?? '').trim()
+      || String(row.DirectCardNo ?? '').trim()
+      || (matchedCards.includes(qcCard) ? qcCard : '')
+  }).filter(Boolean))]
+  const issuedCards = unique(fabricIssueRows, 'IssuedCardNo')
   const qcClothCodes = unique(qcRows, 'RawNo')
   const clothCodes = qcClothCodes.length
     ? qcClothCodes
@@ -478,7 +547,7 @@ export async function lookupDye(vat) {
     code,
     details: {
       vat: code,
-      workOrder: matchedCards.join(' / '),
+      workOrder: (issuedCards.length ? issuedCards : workOrders).join(' / '),
       qcCardNo: cards.join(' / '),
       productionOrder: unique(dyeOrders, 'OrderNo').join(' / ')
         || unique(orders, '生产单号').join(' / '),

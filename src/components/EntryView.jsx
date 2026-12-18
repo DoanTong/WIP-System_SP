@@ -20,6 +20,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
   const [materialType, setMaterialType] = useState('')
   const [departmentFilter, setDepartmentFilter] = useState('')
   const [otherResults, setOtherResults] = useState([])
+  const [otherWarning, setOtherWarning] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [dyeDepartment, setDyeDepartment] = useState('')
@@ -66,10 +67,19 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
       createdBy: account?.username ?? '',
     }))
     : otherResults
+
+  const selectedOtherDrafts = otherResults.filter(row =>
+    row.source !== 'erp' && row.status === 'draft' && checked.includes(row.id)
+  )
   const barcodeId = 'barcode-input-' + kind
   const scanTitle = 'scan-title-' + kind
 
   function reportError(cause) {
+    if (isOther && cause instanceof InventoryError &&
+      cause.key === 'duplicateRecord' && cause.details) {
+      setError({ details: cause.details })
+      return
+    }
     setError(cause instanceof InventoryError ? cause.key : 'storageUnavailable')
   }
 
@@ -195,7 +205,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
   }
   async function removeOtherRecords(selection) {
     const target = otherResults
-      .filter(row => row.status === 'draft' && selection.has(row.id))
+      .filter(row => row.source !== 'erp' && row.status === 'draft' && selection.has(row.id))
       .map(({ id, version }) => ({ id, version }))
 
     if (!target.length || !await ask('delete', 'deleteHelp', true)) return
@@ -285,7 +295,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
     setBusy(true)
     setError('')
     try {
-      await loadOtherResults()
+      await loadOtherResults('confirmed')
     } catch (cause) {
       reportError(cause)
     } finally {
@@ -293,44 +303,46 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
     }
   }
 
-  async function loadOtherResults() {
+  async function loadOtherResults(status = '') {
     setChecked([])
-    setOtherResults(await repository.list('other', {
+    const { rows: results, warning } = await repository.listOther({
       materialType,
       month,
       department: departmentFilter,
-    }))
+      status,
+    })
+    setOtherResults(results)
+    setOtherWarning(warning ?? '')
   }
-
   function changeOtherFilter(setValue, value) {
     setValue(value)
     setOtherResults([])
+    setOtherWarning('')
     if (!rows.length) setChecked([])
     setError('')
   }
 
-  async function changeOtherRecords(action) {
+  async function confirmOtherRows() {
     if (busy || rows.length) return
 
-    const target = otherResults
-      .filter(row => row.status === 'draft' && checked.includes(row.id))
-      .map(({ id, version }) => ({ id, version }))
-
-    if (!target.length) return
-
-    const deleting = action === 'remove'
-    const accepted = await ask(
-      deleting ? 'delete' : 'confirm',
-      deleting ? 'deleteHelp' : 'confirmHelp',
-      deleting,
-    )
-    if (!accepted) return
+    const target = selectedOtherDrafts.map(({ id, version }) => ({ id, version }))
+    if (target.length && !await ask('confirm', 'confirmHelp', false, target.length + ' ' + t('recordCount'))) return
 
     setBusy(true)
     setError('')
     try {
-      await repository[action](target)
-      notify(deleting ? 'deleted' : 'confirmedMessage')
+      if (!target.length) {
+        await loadOtherResults('draft')
+        return
+      }
+      await repository.confirm(target)
+      const ids = new Set(target.map(row => row.id))
+
+      setOtherResults(previous => previous.map(row =>
+        ids.has(row.id) ? { ...row, status: 'confirmed' } : row
+      ))
+
+      notify('confirmedMessage')
       await loadOtherResults()
     } catch (cause) {
       reportError(cause)
@@ -338,12 +350,12 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
       setBusy(false)
     }
   }
-
   async function changeMaterial(event) {
     const value = event.target.value
     if (dirty && !await ask('switchMaterial', 'discardEntryHelp')) return
     setMaterialType(value)
     setOtherResults([])
+    setOtherWarning('')
     clear()
   }
 
@@ -593,10 +605,31 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
           {materialType ? (
             <section className="card">
               <div className="card-heading table-heading">
-                <div className="heading-icon muted-icon"><ClipboardList size={20} /></div>
+                <div className="heading-icon muted-icon">
+                  <ClipboardList size={20} />
+                </div>
                 <h2>{t('otherEntry')}</h2>
                 <span className="count-label">{otherRows.length} {t('itemCount')}</span>
-                <div className="ml-auto header-actions">
+              </div>
+
+              <div className="history-toolbar">
+                <div className="toolbar-group">
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={busy || rows.length > 0}
+                    onClick={confirmOtherRows}
+                  >
+                    <Check size={16} />
+                    {t(selectedOtherDrafts.length ? 'confirm' : 'draft')}
+                  </button>
+                  <button className="button" type="button" disabled={busy} onClick={addRow}>
+                    <Plus size={16} />{t('new')}
+                  </button>
+                  {deleteButton('button danger')}
+                </div>
+
+                <div className="toolbar-group ml-auto">
                   <OtherExcelExport
                     materialType={materialType}
                     month={month}
@@ -605,34 +638,50 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
                     format={format}
                     notify={notify}
                   />
-                  {/* <button
-                    className="button"
-                    type="button"
-                    disabled={busy || rows.length > 0 || !checked.length}
-                    onClick={() => changeOtherRecords('confirm')}
-                  >
-                    <Check size={16} />{t('confirm')}
-                  </button> */}
-                  <button className="button" type="button" disabled={busy} onClick={addRow}><Plus size={16} />{t('new')}</button>
-                  {deleteButton('button danger')}
                 </div>
               </div>
-              {error && <p className="field-error form-error" role="alert">{t(error)}</p>}
+              {error && (
+                <div className="field-error form-error" role="alert">
+                  {typeof error === 'string' ? t(error) : (
+                    <>
+                      <strong>
+                        {t('duplicateOtherTitle')
+                          .replace('{row}', error.details.row)
+                          .replace('{code}', () => error.details.materialCode)}
+                      </strong>
+
+                      <div>
+                        {t(error.details.materialType)} · {error.details.month} · {t('location')}{' '}
+                        {error.details.location || t('duplicateEmptyLocation')}
+                      </div>
+
+                      {error.details.previousRow ? (
+                        <div>
+                          {t('duplicateOtherBatch').replace('{row}', error.details.previousRow)}
+                        </div>
+                      ) : error.details.existing && (
+                        <div>
+                          {t('duplicateSavedRow')} · {format(error.details.existing.department, 'department')}
+                          {' · '}{format(error.details.existing.status, 'status')}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {otherWarning && !rows.length && (
+                <p className="edit-alert" role="status">{t(otherWarning)}</p>
+              )}
               <EntryTable rows={otherRows} columns={otherColumns} edits={rows.length ? (usesMaterialCatalog ? otherEditable : otherManualEditable) : []} checked={checked}
                 selectable={otherRows.length > 0}
-                canSelectRow={row => !busy && row.status === 'draft'} translate={t} format={format} onEdit={changeRow} onSelect={setChecked}
+                canSelectRow={row => !busy && row.source !== 'erp' && row.status === 'draft'}
+                translate={t}
+                format={format}
+                onEdit={changeRow}
+                onSelect={setChecked}
                 renderCell={(row, key) => {
-                  if (key === 'status' && row.status === 'draft') {
-                    return (
-                      <button
-                        className="button danger-fill row-delete-button"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => removeRows([row.id])}
-                      >
-                        {t('removeRow')}
-                      </button>
-                    )
+                  if (key === 'status') {
+                    return <span className={'badge row-status badge-' + row.status}>{format(row.status, key)}</span>
                   }
 
                   return usesMaterialCatalog && rows.length > 0 && ['materialCode', 'materialName'].includes(key) ? (
