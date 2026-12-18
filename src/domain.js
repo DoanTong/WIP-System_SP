@@ -141,6 +141,8 @@ export const dictionary = {
   selectPage: ['Chọn các dòng có thể thao tác trên trang', '选择本页可操作记录'],
   emptyCode: ['Vui lòng nhập hoặc quét mã.', '请输入或扫描条码。'],
   invalidMonth: ['Vui lòng chọn tháng kiểm kê hợp lệ.', '请选择有效盘点年月。'],
+  otherMonthDepartmentRequired: ['Vui lòng chọn tháng kiểm kê và bộ phận.', '请选择盘点年月和部门。'],
+  otherDepartmentRequired: ['Vui lòng chọn bộ phận kiểm kê.', '请选择盘点部门。'],
   notFound: ['Không tìm thấy mã.', '未找到该条码。'],
   apiNotConfigured: ['Chưa cấu hình kết nối API kiểm kê.', '尚未配置盘点 API 连接。'],
   duplicateScan: ['Mã này đã có trong lô đang nhập.', '此条码已在当前盘点批次中。'],
@@ -148,11 +150,14 @@ export const dictionary = {
   duplicateMatchedFields: ['Trùng theo', '重复条件'],
   duplicateSavedRow: ['Bản ghi đã lưu', '已保存记录'],
   duplicateBatchRow: ['Trùng với dòng đang nhập số', '与本次录入的以下行重复'],
-  duplicateEmptyLocation: ['để trống', '空白'],
   duplicateOtherTitle: ['Dòng {row} trùng mã {code}', '第 {row} 行的物料编码 {code} 重复'],
-  duplicateEmptyLocation: ['để trống', '空白'],
-  duplicateSavedRow: ['Bản ghi đã lưu', '已保存记录'],
-  duplicateOtherBatch: ['Trùng với dòng {row} trong lần nhập này', '与本次录入的第 {row} 行重复'],
+  otherMissingFields: ['Dòng {row} — thiếu {fields}.', '第 {row} 行缺少{fields}。'],
+  otherSelectMaterial: ['Dòng {row} — chọn mã vật liệu từ danh sách.', '请从列表中选择第 {row} 行的物料编码。'],
+  otherInvalidQuantity: ['Dòng {row} — nhập số lượng từ 0 trở lên.', '第 {row} 行的数量必须大于或等于 0。'],
+  duplicateOtherSaved: ['Dòng {row} trùng bản ghi đã lưu (mã {code}, {location}).', '第 {row} 行与已保存记录重复（物料编码 {code}，{location}）。'],
+  duplicateOtherBatch: ['Dòng {row} trùng dòng {previousRow} (mã {code}, {location}).', '第 {row} 行与第 {previousRow} 行重复（物料编码 {code}，{location}）。'],
+  duplicateLocation: ['vị trí {value}', '存储位置 {value}'],
+  duplicateEmptyLocation: ['vị trí lưu kho trống', '存储位置为空'],
   missingRows: ['Thêm ít nhất một dòng trước khi lưu.', '请至少添加一条明细再保存。'],
   requiredFields: ['Hãy điền các trường bắt buộc.', '请填写必填字段。'],
   invalidQuantity: ['Số lượng phải là số từ 0 trở lên.', '数量必须为大于或等于 0 的数字。'],
@@ -284,7 +289,9 @@ export function recordKey(row) {
     yarn: ['workOrder', 'productionOrder', 'yarnCode', 'factoryLot', 'supplierLot'],
     greige: ['ticket'],
     dye: ['vat', 'department'],
-    other: ['materialType', 'materialCode', 'location'],
+    other: normalize(row.materialCode)
+      ? ['materialType', 'materialCode', 'location']
+      : ['materialType', 'materialCode', 'location', 'materialName'],
   }
   return JSON.stringify([row.kind, row.month, ...keys[row.kind].map(key => normalize(row[key]))])
 }

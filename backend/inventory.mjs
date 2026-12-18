@@ -16,7 +16,7 @@ const requiredFields = {
   yarn: ['workOrder', 'yarnCode', 'unit'],
   greige: ['ticket', 'workOrder', 'unit'],
   dye: ['vat', 'department', 'unit'],
-  other: ['materialType', 'materialCode', 'materialName', 'unit'],
+  other: ['materialType', 'materialName'],
 }
 const text = value => typeof value === 'string' ? value.trim() : ''
 const isObject = value => value != null && typeof value === 'object' && !Array.isArray(value)

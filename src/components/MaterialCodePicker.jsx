@@ -7,7 +7,9 @@ export default function MaterialCodePicker({
     materialType,
     field = 'materialCode',
     t,
-    onPick, }) {
+    onPick,
+    onInputChange,
+}) {
     const listId = useId()
     const [query, setQuery] = useState('')
     const [position, setPosition] = useState(null)
@@ -94,7 +96,8 @@ export default function MaterialCodePicker({
         setMessage('')
         setActiveIndex(-1)
         openOptions(input)
-        if (row.materialId != null) onPick(null)
+        if (onInputChange) onInputChange(input.value)
+        else if (row.materialId != null) onPick(null)
     }
 
     function choose(item) {
@@ -143,7 +146,7 @@ export default function MaterialCodePicker({
                     ? `${listId}-${activeIndex}`
                     : undefined}
                 autoComplete="off"
-                value={row.materialId != null ? (row[field] ?? '') : query}
+                value={onInputChange || row.materialId != null ? (row[field] ?? '') : query}
                 onFocus={event => openOptions(event.currentTarget)}
                 onClick={event => openOptions(event.currentTarget)}
                 onChange={changeQuery}

@@ -27,7 +27,9 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
   const [checked, setChecked] = useState([])
   const [code, setCode] = useState('')
   const [loaded, setLoaded] = useState(null)
-  const [month, setMonth] = useState(() => kind === 'dye' ? '' : localMonth())
+  const [month, setMonth] = useState(() =>
+    kind === 'dye' || kind === 'other' ? '' : localMonth()
+  )
   const [rows, setRows] = useState([])
   const [dirty, setDirty] = useState(false)
   const scanInput = useRef(null)
@@ -77,12 +79,33 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
   function reportError(cause) {
     if (isOther && cause instanceof InventoryError &&
       cause.key === 'duplicateRecord' && cause.details) {
-      setError({ details: cause.details })
+      setError({ key: cause.key, details: cause.details })
       return
     }
     setError(cause instanceof InventoryError ? cause.key : 'storageUnavailable')
   }
+  function otherErrorMessage() {
+    if (typeof error === 'string') return t(error)
 
+    const { key, details } = error
+    const values = { row: details.row }
+    let messageKey = key
+
+    if (key === 'otherMissingFields') {
+      values.fields = details.fields.map(field => t(field)).join(', ')
+    } else if (key === 'duplicateRecord') {
+      messageKey = details.previousRow ? 'duplicateOtherBatch' : 'duplicateOtherSaved'
+      values.previousRow = details.previousRow
+      values.material = details.materialCode
+        ? `${t('materialCode')} ${details.materialCode}`
+        : `${t('materialName')} ${details.materialName}`
+      values.location = details.location
+        ? t('duplicateLocation').replace('{value}', () => details.location)
+        : t('duplicateEmptyLocation')
+    }
+
+    return t(messageKey).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '')
+  }
   async function lookup(event, lookupCode = code) {
     event?.preventDefault()
     if (busy) return
@@ -145,20 +168,45 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
     setRows(previous => previous.map((row, current) => current === index ? { ...row, [key]: value } : row))
     setDirty(true)
   }
+  function editMaterialName(rowId, value) {
+    setRows(previous => previous.map(row => row.id === rowId ? {
+      ...row,
+      materialId: null,
+      materialCode: '',
+      materialCategory: '',
+      materialName: value,
+    } : row))
+    setDirty(true)
+    setError('')
+  }
   function selectMaterial(rowId, item) {
     setRows(previous => previous.map(row => row.id === rowId ? {
       ...row,
       materialId: item?.materialId ?? null,
       materialCode: item?.materialCode ?? '',
-      materialName: item?.materialName ?? '',
+      materialName: item?.materialName ?? row.materialName ?? '',
+      spec: item?.spec ?? row.spec ?? '',
+      unit: item?.unit ?? row.unit ?? '',
       materialCategory: item?.materialCategory ?? '',
-      spec: item?.spec ?? '',
-      unit: item?.unit ?? '',
     } : row))
     setDirty(true)
     setError('')
   }
+  function canAddOtherEntry() {
+    const hasMonth = validMonth(month)
+    const hasDepartment = otherDepartments.includes(departmentFilter)
+
+    if (hasMonth && hasDepartment) return true
+
+    const warning = !hasMonth && !hasDepartment
+      ? 'otherMonthDepartmentRequired'
+      : !hasMonth ? 'invalidMonth' : 'otherDepartmentRequired'
+
+    notify(warning, 'warning')
+    return false
+  }
   function addRow() {
+    if (isOther && !canAddOtherEntry()) return
     const row = {
       id: 'new-' + Date.now() + '-' + rowSeq.current++,
       materialCode: '', materialName: '', spec: '', quantity: '', unit: '', location: '', note: '',
@@ -242,15 +290,27 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
       return
     }
 
-    if (usesMaterialCatalog && rows.some(row => row.materialId == null)) {
-      notify('selectMaterialBeforeSave', 'warning')
-      return
+    if (isOther) {
+      for (const [index, row] of rows.entries()) {
+        const details = { row: index + 1 }
+        const fields = ['materialName', 'quantity'].filter(key => !normalize(row[key]))
+        // .filter(key => !normalize(row[key]))
+
+        if (fields.length) {
+          setError({ key: 'otherMissingFields', details: { ...details, fields } })
+          return
+        }
+        // if (usesMaterialCatalog && row.materialId == null) {
+        //   setError({ key: 'otherSelectMaterial', details })
+        //   return
+        // }
+        if (!validQuantity(row.quantity)) {
+          setError({ key: 'otherInvalidQuantity', details })
+          return
+        }
+      }
     }
-    if (isOther && rows.some(row =>
-      !normalize(row.materialCode) || !normalize(row.materialName) || !normalize(row.unit) || !validQuantity(row.quantity))) {
-      setError('requiredFields')
-      return
-    }
+
     setBusy(true)
     try {
       const orderNumbers = [...new Set(
@@ -295,7 +355,7 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
     setBusy(true)
     setError('')
     try {
-      await loadOtherResults('confirmed')
+      await loadOtherResults()
     } catch (cause) {
       reportError(cause)
     } finally {
@@ -641,33 +701,9 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
                 </div>
               </div>
               {error && (
-                <div className="field-error form-error" role="alert">
-                  {typeof error === 'string' ? t(error) : (
-                    <>
-                      <strong>
-                        {t('duplicateOtherTitle')
-                          .replace('{row}', error.details.row)
-                          .replace('{code}', () => error.details.materialCode)}
-                      </strong>
-
-                      <div>
-                        {t(error.details.materialType)} · {error.details.month} · {t('location')}{' '}
-                        {error.details.location || t('duplicateEmptyLocation')}
-                      </div>
-
-                      {error.details.previousRow ? (
-                        <div>
-                          {t('duplicateOtherBatch').replace('{row}', error.details.previousRow)}
-                        </div>
-                      ) : error.details.existing && (
-                        <div>
-                          {t('duplicateSavedRow')} · {format(error.details.existing.department, 'department')}
-                          {' · '}{format(error.details.existing.status, 'status')}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
+                <p className="field-error form-error" role="alert">
+                  {otherErrorMessage()}
+                </p>
               )}
               {otherWarning && !rows.length && (
                 <p className="edit-alert" role="status">{t(otherWarning)}</p>
@@ -686,6 +722,9 @@ export default function EntryView({ kind, translate: t, format, notify, ask, acc
 
                   return usesMaterialCatalog && rows.length > 0 && ['materialCode', 'materialName'].includes(key) ? (
                     <MaterialCodePicker
+                      onInputChange={key === 'materialName'
+                        ? value => editMaterialName(row.id, value)
+                        : undefined}
                       row={row}
                       materialType={materialType}
                       field={key}
